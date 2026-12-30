@@ -6,7 +6,7 @@ metadata:
   homepage: "https://modelflux.cn/ai-memory"
   repository: "https://github.com/pangxin12345/modelflux-memory"
   license: "MIT"
-  version: "1.2.2"
+  version: "1.2.3"
 ---
 
 # Model Flux AI 记忆助手（modelflux-memory）
@@ -97,7 +97,22 @@ python3 "$SCRIPT" --install all --dry-run
   - 原始终端输出、大段构建/报错日志、临时堆栈追踪。
   - 一次性调试过程、未验证的猜测，或敏感个人隐私数据。
 
+写入前必须执行**密钥扫描**（防凭据入库）：调用 `add_memory` 前，先用 Skill 目录下 `scripts/secret_scan.py` 扫描 `episode_body`（15 种模式：API Key、Bearer、密码键值、JWT、私钥块、DSN 等；已声明脱敏的上下文自动跳过）：
+
+```bash
+python3 "$(dirname "$SCRIPT")/secret_scan.py" "$episode_body"
+# 退出码 0 = 干净可写；1 = 命中敏感模式，脱敏改写后再写
+```
+
+命中时改写为脱敏描述（如“凭据存于 Vault 项目 X”“Key 为 sk-YOUR…KEY 占位形式”），绝不上传原文。
+
 写入时保持简洁、陈述清楚事实主体与适用范围（推荐 1–3 句自然语言）。
+
+### 长度与用量护栏（免费期与收费期均生效）
+
+- **单次写入字数上限**：`add_memory` 与 `add_triplet` 默认上限 **2,000 字 / 次**；超过上限时服务端会直接返回 HTTP `400`（MCP 错误码 `-32602`）并拒绝写入（**不扣费**）。遇到长内容请先精简为 1–3 句结论，或拆分为多条记忆分批写入。
+- **单账号活跃记忆上限**：默认 **5,000 条**；达到上限时返回 HTTP `429`，前往 `https://modelflux.cn/memory` 清理过期或不再需要的记忆即可继续写入。
+- **计费说明**：无月租、无容量套餐，当前默认开放**限时免费体验**（实时状态与单价以 `https://modelflux.cn/ai-memory` 为准）；标准参考价为握手/状态/删除清理 ¥0、查询与列表 ¥0.002/次、写入沉淀 ¥0.08/次、三元组写入 ¥0.02/次，全图聚类 `build_communities` 默认关闭。
 
 ---
 

@@ -34,7 +34,7 @@ MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_CLIENTS = ("claude-code", "codex", "antigravity", "workbuddy", "dsh")
 RULE_CLIENTS = ("claude-code", "codex", "antigravity")
 ENV_KEY_NAME = "MODELFLUX_API_KEY"
-SKILL_VERSION = "1.2.2"
+SKILL_VERSION = "1.2.3"
 
 AUTO_LAYERING_RULE_LINES = (
     "### Model Flux 云端 AI 记忆自动分层规则",
