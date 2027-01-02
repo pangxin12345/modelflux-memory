@@ -1,15 +1,15 @@
 ---
 name: modelflux-memory
-description: 双模跨 Agent 记忆引擎（v2.0.1）：支持 `local-bge`（本地双时态 SQLite + Model Flux `bge-m3` 向量与 `bge-reranker-v2-m3` 重排，Agent 复用自带大模型零重复调用）与 `cloud`（托管 `/mcp/memory` 多设备云同步 + 网页关系脑图），一键接入 Claude Code、Codex、Antigravity、WorkBuddy、DSH。当用户提到“配置 AI 记忆”“接入 modelflux-memory”“跨 Agent 共享记忆”“记住这个约定”“查一下之前记住的结论”“本地记忆只用 bge”或排查记忆连通性时使用。
+description: 双模跨 Agent 记忆引擎（v2.0.2）：支持 `local-bge`（本地双时态 SQLite + Model Flux `bge-m3` 向量与 `bge-reranker-v2-m3` 重排，Agent 复用自带大模型零重复调用）与 `cloud`（托管 `/mcp/memory` 多设备云同步 + 网页关系脑图），一键接入 Claude Code、Codex、Antigravity、WorkBuddy、DSH。当用户提到“配置 AI 记忆”“接入 modelflux-memory”“跨 Agent 共享记忆”“记住这个约定”“查一下之前记住的结论”“本地记忆只用 bge”或排查记忆连通性时使用。
 metadata:
   author: "Model Flux"
   homepage: "https://modelflux.cn/ai-memory"
   repository: "https://github.com/pangxin12345/modelflux-memory"
   license: "MIT"
-  version: "2.0.1"
+  version: "2.0.2"
 ---
 
-# Model Flux AI 记忆助手（modelflux-memory v2.0.1）
+# Model Flux AI 记忆助手（modelflux-memory v2.0.2）
 
 **记忆的核心是“记忆”，不是抢占你的大模型。** Claude Code、Codex、Antigravity、WorkBuddy（自带 DeepSeek）等工具本身已经具备大模型调用能力，因此 `modelflux-memory` v2.0.0 提供**双模架构**，**绝不覆盖或修改你各客户端原有的 LLM 配置**，且**全程仅依赖 Python 3.8+ 标准库**：
 
@@ -86,8 +86,8 @@ metadata:
   - `local-bge` 在写入 SQLite 与调用 `bge-m3` **之前**自动执行 `scripts/secret_scan.py`（15 种模式拦截），单条上限 **2,000 字**，活跃上限 **5,000 条**。
   - `cloud` 写入前也请先跑 `python3 "$(dirname "$SCRIPT")/secret_scan.py" "$episode_body"`（退出码 `0` = 干净可写）。
 - **计费说明（两套口径清晰区分）**：
-  - `local-bge` 模式：**直接按余额实时扣费**（不受云端限时免费开关影响）；`bge-m3`（`/v1/embeddings`）≤2K Token **¥0.002/次**、`bge-reranker-v2-m3`（`/v1/rerank`）≤4K Token **¥0.003/次**（超长批量 ¥2/百万 Token，实时价格见 [模型广场](https://modelflux.cn/pricing)）。注意执行 `--check` 会向两个 BGE 模型各发 1 次最小探针请求，按标准价计费。
-  - `cloud` 模式：无月租、无容量套餐（当前开放**限时免费体验**，实时状态见 `https://modelflux.cn/ai-memory`）；正式按次参考价为握手/状态/清理 ¥0、查询与列表 ¥0.002/次、`add_triplet` ¥0.02/次、`add_memory` / `summarize_saga` ¥0.08/次，全图聚类 `build_communities` 默认关闭。
+  - `local-bge` 模式：**按余额实时扣费**：`bge-m3`（`/v1/embeddings`）≤2K Token **¥0.002/次**、`bge-reranker-v2-m3`（`/v1/rerank`）≤4K Token **¥0.003/次**（超长批量 ¥2/百万 Token，实时价格见 [模型广场](https://modelflux.cn/pricing)）。注意执行 `--check` 会向两个 BGE 模型各发 1 次最小探针请求，按标准价计费。
+  - `cloud` 模式：**正式按次透明计费**（无月租、无容量套餐，实时状态见 `https://modelflux.cn/ai-memory`）：握手/状态/清理 ¥0、查询与列表 ¥0.002/次、`add_triplet` ¥0.02/次、`add_memory` / `summarize_saga` ¥0.08/次，全图聚类 `build_communities` 默认关闭。
 
 ---
 

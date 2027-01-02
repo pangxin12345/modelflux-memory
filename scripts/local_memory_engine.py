@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover - fallback when imported as package/modu
         sys.path.insert(0, _SCRIPT_DIR)
     from secret_scan import scan as _scan_secrets  # type: ignore[no-redef]
 
-ENGINE_VERSION = "2.0.1"
+ENGINE_VERSION = "2.0.2"
 DEFAULT_API_BASE_URL = "https://modelflux.cn/v1"
 DEFAULT_EMBED_MODEL = "bge-m3"
 DEFAULT_RERANK_MODEL = "bge-reranker-v2-m3"

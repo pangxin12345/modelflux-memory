@@ -35,7 +35,7 @@ SUPPORTED_CLIENTS = ("claude-code", "codex", "antigravity", "workbuddy", "dsh")
 SUPPORTED_MODES = ("cloud", "local-bge")
 RULE_CLIENTS = ("claude-code", "codex", "antigravity")
 ENV_KEY_NAME = "MODELFLUX_API_KEY"
-SKILL_VERSION = "2.0.1"
+SKILL_VERSION = "2.0.2"
 
 DEFAULT_API_BASE_URL = "https://modelflux.cn/v1"
 DEFAULT_EMBED_MODEL = "bge-m3"
@@ -1037,7 +1037,7 @@ def render_setup_guide(endpoint: str = DEFAULT_ENDPOINT) -> str:
     api_base = f"{endpoint_origin(endpoint)}/v1"
     return "\n".join(
         [
-            "=== Model Flux AI Memory (modelflux-memory v2.0.1) Dual-Mode Guide ===",
+            "=== Model Flux AI Memory (modelflux-memory v2.0.2) Dual-Mode Guide ===",
             "",
             "[核心原则 / Core Principle]",
             "只补记忆，绝不改你各客户端里原有的大模型配置（Claude / GPT / DeepSeek / Ollama 原样保留）。",
@@ -1047,11 +1047,11 @@ def render_setup_guide(endpoint: str = DEFAULT_ENDPOINT) -> str:
             "  1) local-bge（推荐：已有大模型的工具，如 WorkBuddy 自带 DeepSeek、Claude Code、Codex、Antigravity）",
             "     - 本地共享双时态 SQLite 图谱 (~/.modelflux-memory/memory.db)，五端通过 stdio MCP 共享。",
             f"     - Agent 用自带大模型抽三元组 (`add_triplet`)；Model Flux 只提供 bge-m3 向量 + bge-reranker-v2-m3 重排 ({api_base})。",
-            "     - 计费（直接按余额实时扣费，不受云端限时免费开关影响）：bge-m3 ≤2K Token ¥0.002/次，bge-reranker-v2-m3 ≤4K Token ¥0.003/次；超长批量 ¥2/百万 Token（实时单价见 https://modelflux.cn/pricing）。",
+            "     - 计费（按余额实时扣费）：bge-m3 ≤2K Token ¥0.002/次，bge-reranker-v2-m3 ≤4K Token ¥0.003/次；超长批量 ¥2/百万 Token（实时单价见 https://modelflux.cn/pricing）。",
             "",
             "  2) cloud（推荐：需要多台设备云同步 + /memory 网页关系脑图 + Auto Core Memory）",
-            f"     - 托管端点 {endpoint}，当前开放限时免费体验（0 元/次，实时状态见 https://modelflux.cn/ai-memory）；",
-            "       正式按次标准：握手/状态/清理 ¥0 | 查询 ¥0.002/次 | Agent 自抽 add_triplet ¥0.02/次 | 服务端 LLM 抽取 add_memory ¥0.08/次。",
+            f"     - 托管端点 {endpoint}，无月租、按次透明计费（实时状态见 https://modelflux.cn/ai-memory）：",
+            "       握手/状态/清理 ¥0 | 查询与列表 ¥0.002/次 | Agent 自抽 add_triplet ¥0.02/次 | 服务端 LLM 抽取 add_memory/summarize_saga ¥0.08/次。",
             "",
             "  * 如果某个客户端连大模型都还没配：同一把 Key 可复用接入 Model Flux 统一网关：",
             "    Codex: https://modelflux.cn/docs/codex/ | Claude Code: https://modelflux.cn/docs/claude-code/ | Docs: https://modelflux.cn/docs/",
