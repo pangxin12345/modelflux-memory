@@ -244,7 +244,7 @@ class SetupMemoryMCPTests(unittest.TestCase):
                 self.assertEqual(rtext.count(mod.RULE_START_MARKER), 1)
                 self.assertEqual(rtext.count(mod.RULE_END_MARKER), 1)
                 self.assertIn("search_memory_facts", rtext)
-                self.assertIn("add_memory", rtext)
+                self.assertIn("add_triplet", rtext)
             self.assertIn("# My existing Claude rule", claude_rule.read_text(encoding="utf-8"))
 
             # Antigravity merged + backup + uses standard url field
@@ -487,6 +487,195 @@ class SetupMemoryMCPTests(unittest.TestCase):
             legacy_after = json.loads(legacy_cfg.read_text(encoding="utf-8"))["mcpServers"]
             self.assertNotIn("modelflux-memory", legacy_after)
             self.assertIn("keep-legacy", legacy_after)
+
+    def test_guide_flag_and_memory_only_messaging(self) -> None:
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(buf):
+            rc = mod.main(["--guide"])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("https://modelflux.cn/keys", out)
+        self.assertIn("https://modelflux.cn/docs/", out)
+        self.assertIn("existing LLM settings are never modified", out)
+        self.assertIn("local-bge", out)
+        self.assertIn("bge-m3", out)
+        self.assertIn("bge-reranker-v2-m3", out)
+        self.assertIn("WorkBuddy", out)
+
+    def test_setup_missing_key_shows_actionable_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            err_buf = io.StringIO()
+            with mock.patch.object(mod.Path, "home", return_value=home), \
+                 mock.patch.dict(os.environ, {}, clear=True), \
+                 mock.patch("sys.stderr", err_buf):
+                rc = mod.main(["--setup", "--config-path", str(home / ".missing.json")])
+            self.assertEqual(rc, 1)
+            err = err_buf.getvalue()
+            self.assertIn("https://modelflux.cn/keys", err)
+            self.assertIn("--guide", err)
+
+    def test_detect_existing_model_config_preserves_files_and_no_secret_leak(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            claude_settings = home / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True)
+            claude_original = json.dumps(
+                {
+                    "model": "claude-sonnet-4-5",
+                    "env": {
+                        "ANTHROPIC_BASE_URL": "https://api.anthropic.com",
+                        "ANTHROPIC_API_KEY": "sk-ant-super-secret-value",
+                    },
+                },
+                indent=2,
+            )
+            claude_settings.write_text(claude_original, encoding="utf-8")
+
+            codex_toml = home / ".codex" / "config.toml"
+            codex_toml.parent.mkdir(parents=True)
+            codex_original = (
+                'model_provider = "custom"\n'
+                'model = "gpt-5"\n'
+                '[model_providers.custom]\n'
+                'base_url = "https://api.openai.com/v1"\n'
+            )
+            codex_toml.write_text(codex_original, encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                states = mod.detect_existing_model_config(home)
+                status = mod.inspect_status("https://modelflux.cn/mcp/memory", None, "none", home=home)
+
+            self.assertTrue(states["claude-code"]["detected"])
+            self.assertIn("preserved", states["claude-code"]["note"])
+            self.assertTrue(states["codex"]["detected"])
+            self.assertFalse(states["workbuddy"]["detected"])
+            self.assertNotIn("sk-ant-super-secret-value", json.dumps(status))
+            self.assertTrue(status["clients"]["claude-code"]["existing_model_detected"])
+            self.assertTrue(status["clients"]["codex"]["existing_model_detected"])
+
+            # Installing MCP must never modify ~/.claude/settings.json or Codex model_provider/base_url
+            mod.install_clients(
+                ["claude-code", "codex"],
+                endpoint="https://modelflux.cn/mcp/memory",
+                api_key="sk-mem-test-only",
+                fallback_json=True,
+                fallback_toml=True,
+                home=home,
+            )
+            self.assertEqual(claude_settings.read_text(encoding="utf-8"), claude_original)
+            codex_after = codex_toml.read_text(encoding="utf-8")
+            self.assertIn('model_provider = "custom"', codex_after)
+            self.assertIn('base_url = "https://api.openai.com/v1"', codex_after)
+            self.assertIn("[mcp_servers.modelflux_memory]", codex_after)
+
+    def test_local_bge_install_all_clients_preserves_models_and_uninstall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            claude_settings = home / ".claude" / "settings.json"
+            claude_settings.parent.mkdir(parents=True)
+            claude_orig = json.dumps({"model": "claude-opus-4", "env": {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}})
+            claude_settings.write_text(claude_orig, encoding="utf-8")
+
+            wb_dir = home / ".workbuddy"
+            wb_dir.mkdir(parents=True)
+
+            with mock.patch.object(mod.shutil, "which", return_value=None):
+                mod.install_clients(
+                    "all",
+                    endpoint="https://modelflux.cn/mcp/memory",
+                    api_key="sk-local-only-test",
+                    fallback_json=True,
+                    fallback_toml=True,
+                    home=home,
+                    mode="local-bge",
+                )
+
+            # Verify WorkBuddy / Claude / Antigravity / Codex / DSH all use local stdio MCP
+            wb_entry = json.loads((wb_dir / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["modelflux-memory"]
+            self.assertEqual(wb_entry["type"], "stdio")
+            self.assertTrue(wb_entry["args"][0].endswith("local_memory_mcp.py"))
+
+            cc_entry = json.loads((home / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]["modelflux-memory"]
+            self.assertEqual(cc_entry["type"], "stdio")
+
+            ag_entry = json.loads((home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["modelflux-memory"]
+            self.assertIn("command", ag_entry)
+            self.assertNotIn("url", ag_entry)
+
+            codex_toml = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+            self.assertIn("local_memory_mcp.py", codex_toml)
+            self.assertNotIn("bearer_token_env_var", codex_toml)
+
+            dsh_yaml = (home / ".dsh" / "profiles" / "desktop" / "cordis.patch.yml").read_text(encoding="utf-8")
+            self.assertIn("transport: stdio", dsh_yaml)
+            self.assertIn("local_memory_mcp.py", dsh_yaml)
+
+            # Existing Claude LLM config untouched
+            self.assertEqual(claude_settings.read_text(encoding="utf-8"), claude_orig)
+
+            # Status reports local-bge-stdio transport
+            st = mod.inspect_status("https://modelflux.cn/mcp/memory", "sk-local-only-test", "test", home=home, mode="local-bge")
+            self.assertEqual(st["clients"]["workbuddy"]["transport"], "local-bge-stdio")
+            self.assertEqual(st["clients"]["codex"]["transport"], "local-bge-stdio")
+
+            # Uninstall cleanly removes entries
+            mod.uninstall_clients("all", home=home)
+            wb_after = json.loads((wb_dir / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+            self.assertNotIn("modelflux-memory", wb_after)
+
+    def test_setup_and_check_local_bge_mode(self) -> None:
+        from test_local_memory import _MockBGEHandler  # noqa: PLC0415
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _MockBGEHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                (home / ".workbuddy").mkdir(parents=True)
+                cfg = home / ".modelflux-memory.json"
+                db = home / ".modelflux-memory" / "memory.db"
+                _MockBGEHandler.auth_ok = True
+                buf = io.StringIO()
+                with mock.patch.object(mod.Path, "home", return_value=home), \
+                     mock.patch.object(mod.shutil, "which", return_value=None), \
+                     mock.patch.dict(os.environ, {}, clear=True), \
+                     redirect_stdout(buf):
+                    rc = mod.main(
+                        [
+                            "--setup",
+                            "--mode",
+                            "local-bge",
+                            "--config-path",
+                            str(cfg),
+                            "--api-base-url",
+                            f"http://127.0.0.1:{port}/v1",
+                            "--db-path",
+                            str(db),
+                            "--api-key",
+                            "sk-local-bge-test",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("Embedding API ready", out)
+                self.assertIn("Rerank API ready", out)
+                self.assertNotIn("sk-local-bge-test", out)
+                saved = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual(saved["mode"], "local-bge")
+                self.assertEqual(saved["embed_model"], "bge-m3")
+                self.assertEqual(saved["rerank_model"], "bge-reranker-v2-m3")
+
+                _MockBGEHandler.auth_ok = False
+                buf2 = io.StringIO()
+                with mock.patch.dict(os.environ, {}, clear=True), redirect_stdout(buf2):
+                    rc_bad = mod.main(["--check", "--config-path", str(cfg)])
+                self.assertEqual(rc_bad, 3)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

@@ -1,128 +1,99 @@
 ---
 name: modelflux-memory
-description: 一键将 Claude Code、Codex、Antigravity、WorkBuddy、DSH 接入 Model Flux 跨 Agent 云端 AI 记忆 MCP 服务（https://modelflux.cn/mcp/memory），并在日常协作中自动执行“先查记忆、只存高价值结论、变更时实时更新、严禁写入密钥与原始日志”的最佳实践。当用户提到“配置 AI 记忆”“接入 modelflux-memory”“跨 Agent 共享记忆”“记住这个约定”“查一下之前记住的结论”“同步记忆到云端”或排查记忆 MCP 连通性时使用。
+description: 双模跨 Agent 记忆引擎（v2.0.0）：支持 `local-bge`（本地双时态 SQLite + Model Flux `bge-m3` 向量与 `bge-reranker-v2-m3` 重排，Agent 复用自带大模型零重复调用）与 `cloud`（托管 `/mcp/memory` 多设备云同步 + 网页关系脑图），一键接入 Claude Code、Codex、Antigravity、WorkBuddy、DSH。当用户提到“配置 AI 记忆”“接入 modelflux-memory”“跨 Agent 共享记忆”“记住这个约定”“查一下之前记住的结论”“本地记忆只用 bge”或排查记忆连通性时使用。
 metadata:
   author: "Model Flux"
   homepage: "https://modelflux.cn/ai-memory"
   repository: "https://github.com/pangxin12345/modelflux-memory"
   license: "MIT"
-  version: "1.2.3"
+  version: "2.0.0"
 ---
 
-# Model Flux AI 记忆助手（modelflux-memory）
+# Model Flux AI 记忆助手（modelflux-memory v2.0.0）
 
-将你的所有编程与调研 Agent 连接到统一的 Model Flux 云端专属记忆（`https://modelflux.cn/mcp/memory`，Streamable HTTP MCP）。**MCP 负责提供安全的读写通道，本 Skill 负责一键安装配置与记忆读写行为规范。** 本 Skill 仅依赖 Python 3 标准库，不含任何密钥或第三方包。
+**记忆的核心是“记忆”，不是抢占你的大模型。** Claude Code、Codex、Antigravity、WorkBuddy（自带 DeepSeek）等工具本身已经具备大模型调用能力，因此 `modelflux-memory` v2.0.0 提供**双模架构**，**绝不覆盖或修改你各客户端原有的 LLM 配置**，且**全程仅依赖 Python 3.8+ 标准库**：
+
+| 模式 | 谁负责抽取三元组？ | 记忆存储位置 | Model Flux 负责什么？ | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **`--mode local-bge`**（**推荐自带大模型用户**） | **Agent 自己**（如 WorkBuddy DeepSeek / Claude / GPT）调用 `add_triplet` | 本机 `~/.modelflux-memory/memory.db`（双时态 SQLite，五端 stdio MCP 共享） | **仅 `bge-m3` 向量化 + `bge-reranker-v2-m3` 重排**（零云端 LLM 重复计费） | 只在本机多工具共享、自带大模型不想重复花钱 |
+| **`--mode cloud`** | 优先 Agent 自抽 `add_triplet`（¥0.02/次），也支持服务端 `add_memory`（¥0.08/次） | Model Flux 云端专属空间（`https://modelflux.cn/mcp/memory`） | 全托管双时态图谱 + `/memory` 网页关系脑图 + Auto Core Memory | 多设备云同步、可视化管理、团队/无自带模型场景 |
+
+> 若某个客户端连大模型都还没配，可选用**同一把 Model Flux Key** 接入 [Codex 接入](https://modelflux.cn/docs/codex/)、[Claude Code 接入](https://modelflux.cn/docs/claude-code/) 或 [文档总览](https://modelflux.cn/docs/)。
 
 把 `SCRIPT` 设为本 Skill 目录下 `scripts/setup_memory_mcp.py` 的绝对路径（macOS/Linux 默认 `~/.codex/skills/modelflux-memory/scripts/setup_memory_mcp.py`，Windows 把 `python3` 换为 `python` 或 `py -3`）。
 
 ---
 
-## 1. 首次接入与健康检查
+## 1. 零基础交互式配置流程（用户不会配时 Agent 怎么引导）
 
-密钥读取优先级：`--api-key` > `MODELFLUX_API_KEY` 环境变量 > `~/.modelflux-memory.json` > 本机同域名现有配置（`~/.codex/`、`~/.claude/settings.json` 或已有 `modelflux-memory` MCP 配置）。
+当用户说“帮我接入记忆 / 我不会配 / WorkBuddy 自带 DeepSeek 怎么接 / 需要配好几个模型吗”时，按以下 4 步完成引导：
 
-- **成对校验与防泄露**：自动复用已有配置时，仅当其 `base_url` / MCP 主机与目标端点主机完全一致（例如均为 `modelflux.cn`）才复用；官方 `api.openai.com` / `api.anthropic.com` 的 Key 绝不会被发往其他地址。
-- **不在回复中回显明文 Key**：保存与检查时仅显示脱敏后的前后缀。
-- **自动分层全局规则注入**：`--setup` / `--install` 默认在 Claude Code（`~/.claude/CLAUDE.md`）、Codex（`~/.codex/AGENTS.md`）、Antigravity（`~/.gemini/GEMINI.md`）写入由 `<!-- >>> modelflux-memory >>> -->` 标记包裹的 5 条极简分层指令（幂等可卸载，可用 `--no-rules` 跳过）。
+1. **先做只读巡检**：运行 `python3 "$SCRIPT" --status` 查看本机已装客户端、当前模式、Key 状态与各端已有模型状态（也可跑 `--guide` 展示双模说明）。
+2. **只问 1 个简单选择**：告诉用户**“你不用配任何记忆模型，只需一把 Key，原有模型不会被改动”**，并问一句：
+   - **选 `local-bge`**（默认推荐给 WorkBuddy / Claude Code / Codex / Antigravity 等自带大模型工具）：本机共享库 + 只调 Model Flux 的 `bge-m3` / `bge-reranker-v2-m3`；
+   - **选 `cloud`**：需要多台设备云同步、`/memory` 网页关系脑图或服务端自动提炼记忆。
+   若缺 Key，指引前往 `https://modelflux.cn/keys` 领取（默认权限即可），**绝不在对话中回显明文 Key**。
+3. **一键挂载**：
+   ```bash
+   # 模式一（推荐）：local-bge — Agent 用自带大模型，Model Flux 只跑 bge-m3 + bge-reranker-v2-m3
+   python3 "$SCRIPT" --setup --mode local-bge --api-key "sk-YOUR_API_KEY"
 
-```bash
-# 0. 最省心一键接入（自动保存 Key、识别已装客户端、写入分层规则并自检）
-python3 "$SCRIPT" --setup --api-key "sk-YOUR_API_KEY"
-# 若本机已有 modelflux.cn 同域名配置，可省略 --api-key：
-python3 "$SCRIPT" --setup
+   # 模式二：cloud — 多设备云同步 + 网页关系脑图 + Auto Core Memory
+   python3 "$SCRIPT" --setup --mode cloud --api-key "sk-YOUR_API_KEY"
+   ```
+   - `local-bge` 模式下，脚本把 `scripts/local_memory_mcp.py` 以 `stdio` MCP 写入已检测客户端（**Codex 也无需手动 `export MODELFLUX_API_KEY`**，直接读取 `~/.modelflux-memory.json`）。
+   - `cloud` 模式下，若含 Codex 且未设置 `MODELFLUX_API_KEY`，提示用户运行对应 OS 的 `export` / `setx` 命令。
+   - **客户端生效提示**：
+     - **Antigravity**：写入 `~/.gemini/config/mcp_config.json`（`0600`）后，在 `MCP Servers` 面板刷新或重开会话。
+     - **WorkBuddy**：写入 `~/.workbuddy/mcp.json`（`0600`）后，重启 WorkBuddy 并在 MCP 设置中启用/信任 `modelflux-memory`。
+     - **DSH（DeepSeek Harness）**：写入 `~/.dsh/profiles/<profile>/cordis.patch.yml`（`0600`）后，重启 DSH。
+4. **必跑自检**：执行 `python3 "$SCRIPT" --check` 确认退出码为 `0`（`local-bge` 会实测本地 SQLite 可写 + `bge-m3` + `bge-reranker-v2-m3`；`cloud` 会实测 `/api/memory/public-status` 与 `/mcp/memory`），并明确告知用户**原有的大模型配置未被修改**。
 
-# 1. 检查本机五端配置状态与云端连通性
-python3 "$SCRIPT" --status
-python3 "$SCRIPT" --check
+### 退出码与安全移除
 
-# 2. 单独保存专用 API Key 到本机 ~/.modelflux-memory.json（权限 0600）
-python3 "$SCRIPT" --save-config \
-  --endpoint "https://modelflux.cn/mcp/memory" \
-  --api-key "sk-YOUR_API_KEY"
-
-# 3. 按需单独配置客户端（先加 --dry-run 可预览脱敏操作；加 --no-rules 可跳过规则写入）
-python3 "$SCRIPT" --install claude-code
-python3 "$SCRIPT" --install codex
-python3 "$SCRIPT" --install antigravity
-python3 "$SCRIPT" --install workbuddy
-python3 "$SCRIPT" --install dsh          # 默认写入 ~/.dsh/profiles/desktop/cordis.patch.yml，可用 --dsh-profile 指定
-# 或一次性接入全部五端：
-python3 "$SCRIPT" --install all --dry-run
-```
-
-- **客户端生效提示**：
-  - **Antigravity**：写入 `~/.gemini/config/mcp_config.json`（权限 `0600`）后，在 Antigravity 的 `MCP Servers` 面板刷新或重开会话即可加载。
-  - **WorkBuddy**：写入 `~/.workbuddy/mcp.json`（权限 `0600`）后，重启 WorkBuddy 并在 MCP 设置中启用/信任 `modelflux-memory`。
-  - **DSH（DeepSeek Harness）**：写入 `~/.dsh/profiles/<profile>/cordis.patch.yml`（默认 `desktop`，权限 `0600`）后，重启 DSH 即可加载。
-
-- **退出码说明（`--check`）**：
-  - `0`：云端 AI 记忆已启用且鉴权通过，工具列表正常。
-  - `2`：网络不可达或请求超时。
-  - `3`：缺少 API Key，或 Key 无效/已禁用（`401` / `403`）。提示用户前往 `https://modelflux.cn/keys` 新建或更换 Key 后重跑 `--save-config`。
-  - `5`：端点可达，但服务端尚未启用云端 AI 记忆（提示用户等待站点开启或联系客服）。
-- **安全移除**：使用 `python3 "$SCRIPT" --uninstall <claude-code|codex|antigravity|workbuddy|dsh|all>` 仅移除 `modelflux-memory` 及自动注入的分层规则标记块，不影响其他 MCP 服务或个人规则；修改已有文件前会自动生成 `.bak` 备份。
+- `--check` 退出码：`0` = 就绪且鉴权通过；`2` = 网络/服务端异常或本地 DB 不可写；`3` = 缺少 Key 或 Key 无效（`401` / `403`）；`5` =（仅 `cloud`）端点可达但服务端尚未开启云端 AI 记忆。
+- 安全卸载：`python3 "$SCRIPT" --uninstall <claude-code|codex|antigravity|workbuddy|dsh|all>` 仅移除 `modelflux-memory` 及自动注入的分层规则标记块，修改前自动生成 `.bak` 备份。
+- 无 LLM 的纯命令行兜底：可直接运行 `python3 scripts/local_memory_engine.py status|check|add-triplet|add-memory|search|list|forget|export`（`add-memory --use-llm-fallback` 仅在无自带大模型时按需调用 `deepseek-flash-nothink`）。
 
 ---
 
-## 2. 自动分层原则（与本地规则/本地记忆配合）
+## 2. 自动分层原则（硬规矩留本地，跨端结论入图谱）
 
-1. **硬规矩留本地**：已在 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 或全局规则文件写明的纪律与安全红线，不要重复写入云端。
-2. **跨端经验上云端**：仅将换工具或下个月仍会用到的长期结论通过 `add_memory` 异步沉淀；一次性调试、日志和猜测留在本地会话。
-3. **冲突优先级**：安全与流程红线以本地规则为准；业务偏好、技术选型与结论以云端记忆最新条目为准。
+1. **硬规矩留本地**：已在 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 或全局规则文件写明的纪律与安全红线，不要重复写入记忆库。
+2. **长期结论入图谱**：仅沉淀换工具或下个月仍会用到的架构决策、工作流偏好、已验证根因与明确待办；一次性调试、日志和猜测留在本地会话。
+3. **冲突优先级**：安全与流程红线以本地规则为准；业务偏好、技术选型与结论以记忆库最新有效边为准。
+
+---
 
 ## 3. 什么时候先查记忆（Recall First）
 
-在以下场景动手之前，优先调用 `search_memory_facts` 或 `search_nodes` 检索用户已有的长期上下文，避免重复提问或违背既有约定：
+在开始编码/架构设计、排查问题/续接调研、跨工具切换会话之前，优先调用 `search_memory_facts`：
 
-1. **开始编码或架构设计前**：查询当前项目的技术栈、目录规范、接口约定与部署约束。
-2. **排查问题或续接调研前**：查询之前已确认的根因、避坑经验与历史选型结论。
-3. **跨工具/跨会话切换时**：用户提到“之前说过”“按我习惯来”“继续昨天的方案”时先检索再作答。
-
-检索提示：使用简洁的语义关键词（如项目名 + 主题，例：`billing api auth convention`），避免把整段代码或日志直接塞进查询。
+- 用 `2–5` 个精准实体或主题词（例：`project-api database version`），不要塞入整段源码或堆栈。
+- `local-bge` 模式默认先用 `bge-m3` 语义召回，再用 `bge-reranker-v2-m3` 精排；排查历史状态时传 `as_of` ISO 时间戳即可回溯当时有效事实。
 
 ---
 
-## 4. 什么时候写入记忆（只存高价值信息）
+## 4. 怎么写入最省钱、最准确（Prefer `add_triplet`）
 
-仅在确认得到**可复用、长期有效**的结论后调用 `add_memory` 沉淀：
-
-- **应该保存**：
-  - 稳定的项目架构决策、技术栈与仓库规范（例：“本项目后端统一使用 Go，所有对外接口需校验账号鉴权”）。
-  - 用户的长期工作流偏好（语言风格、代码风格、测试验收习惯）。
-  - 已经验证定位的问题根因与可复用的避坑规则。
-  - 明确的阶段性关键结论与待办边界。
-- **任务收尾与阶段交付触发**：当用户要求收尾、提交交付、总结归档或调用收尾类 Skill 时，主动回顾本次是否产生上述长期结论或明确后续待办；确有新结论时用 1–3 句调用 `add_memory` 沉淀，无新结论则直接跳过，避免写入噪声。
-- **严禁保存**：
-  - 任何 API Key、密码、Cookie、私钥、访问令牌或内部认证材料。
-  - 原始终端输出、大段构建/报错日志、临时堆栈追踪。
-  - 一次性调试过程、未验证的猜测，或敏感个人隐私数据。
-
-写入前必须执行**密钥扫描**（防凭据入库）：调用 `add_memory` 前，先用 Skill 目录下 `scripts/secret_scan.py` 扫描 `episode_body`（15 种模式：API Key、Bearer、密码键值、JWT、私钥块、DSN 等；已声明脱敏的上下文自动跳过）：
-
-```bash
-python3 "$(dirname "$SCRIPT")/secret_scan.py" "$episode_body"
-# 退出码 0 = 干净可写；1 = 命中敏感模式，脱敏改写后再写
-```
-
-命中时改写为脱敏描述（如“凭据存于 Vault 项目 X”“Key 为 sk-YOUR…KEY 占位形式”），绝不上传原文。
-
-写入时保持简洁、陈述清楚事实主体与适用范围（推荐 1–3 句自然语言）。
-
-### 长度与用量护栏（免费期与收费期均生效）
-
-- **单次写入字数上限**：`add_memory` 与 `add_triplet` 默认上限 **2,000 字 / 次**；超过上限时服务端会直接返回 HTTP `400`（MCP 错误码 `-32602`）并拒绝写入（**不扣费**）。遇到长内容请先精简为 1–3 句结论，或拆分为多条记忆分批写入。
-- **单账号活跃记忆上限**：默认 **5,000 条**；达到上限时返回 HTTP `429`，前往 `https://modelflux.cn/memory` 清理过期或不再需要的记忆即可继续写入。
-- **计费说明**：无月租、无容量套餐，当前默认开放**限时免费体验**（实时状态与单价以 `https://modelflux.cn/ai-memory` 为准）；标准参考价为握手/状态/删除清理 ¥0、查询与列表 ¥0.002/次、写入沉淀 ¥0.08/次、三元组写入 ¥0.02/次，全图聚类 `build_communities` 默认关闭。
+- **自带大模型工具（WorkBuddy DeepSeek / Claude Code / Codex / Antigravity）一律优先调用 `add_triplet`**：
+  - 由当前 Agent 自己把结论整理成 `(source_node_name, edge_name, target_node_name, fact)`；
+  - `local-bge` 模式下 **0 次云端 LLM 调用**（仅 `bge-m3` 向量化）；
+  - `cloud` 模式下单价 **¥0.02/次**（比服务端 LLM 抽取 `add_memory` 的 ¥0.08/次省 75%）。
+- 仅在需要写入简洁备忘（`local-bge` 默认仍走直存 + `bge-m3`，不调云端 LLM）或确实无自带大模型需服务端代抽时，才调用 `add_memory`（`local-bge` 下需显式传 `use_llm_fallback=true`）。
+- **严禁写入**：任何 API Key、密码、Cookie、私钥、访问令牌、原始终端输出、大段构建/报错日志、未验证猜测。
+- **双层防线与硬护栏**：
+  - `local-bge` 在写入 SQLite 与调用 `bge-m3` **之前**自动执行 `scripts/secret_scan.py`（15 种模式拦截），单条上限 **2,000 字**，活跃上限 **5,000 条**。
+  - `cloud` 写入前也请先跑 `python3 "$(dirname "$SCRIPT")/secret_scan.py" "$episode_body"`（退出码 `0` = 干净可写）。
+- **计费说明（按次透明）**：
+  - `local-bge` 模式：仅按实际 `bge-m3`（`/v1/embeddings`）与 `bge-reranker-v2-m3`（`/v1/rerank`）调用计费，实时价格见 [模型广场](https://modelflux.cn/pricing)。
+  - `cloud` 模式：无月租、无容量套餐（当前开放限时免费体验，实时状态见 `https://modelflux.cn/ai-memory`）；标准参考价为握手/状态/清理 ¥0、查询与列表 ¥0.002/次、`add_triplet` ¥0.02/次、`add_memory` / `summarize_saga` ¥0.08/次，全图聚类 `build_communities` 默认关闭。
 
 ---
 
-## 5. 实时更新与冲突消解
+## 5. 实时冲突消解与数据可移植
 
-当需求、技术栈、依赖版本或用户偏好发生变化时，**直接通过 `add_memory` 写入最新明确结论**（注明变更后的事实）。云端记忆服务会自动识别冲突并淘汰过时的旧结论，使日常检索始终返回当前有效信息。
+当依赖版本、技术选型或用户偏好变更时，**直接写入相同 `(subject, relation)` 的新结论**。双时态图谱不会删掉旧记录，而是将旧边标记 `invalid_at` 退出默认召回，并保留历史审计时间线。
 
-如需可视化浏览与手动管理记忆，请指引用户访问：
-
-- **我的记忆工作台**：`https://modelflux.cn/memory`
-  - 查看交互式关系脑图（支持切换查看已自动淘汰的历史记录）。
-  - 逐条「遗忘」误记内容，或一键清理过期已淘汰记忆。
-  - 一键导出 **Markdown / JSON** 备份，随时带走、不锁厂商。
+- `local-bge`：随时调用 `export_memories` 或 `python3 scripts/local_memory_engine.py export --format markdown|json` 导出全部有效与历史记忆。
+- `cloud`：前往 `https://modelflux.cn/memory` 查看交互式关系脑图、逐条「遗忘」误记内容或一键导出 **Markdown / JSON**。

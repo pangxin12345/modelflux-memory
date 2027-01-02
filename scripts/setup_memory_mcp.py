@@ -32,18 +32,25 @@ RULE_START_MARKER = "<!-- >>> modelflux-memory >>> -->"
 RULE_END_MARKER = "<!-- <<< modelflux-memory <<< -->"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 SUPPORTED_CLIENTS = ("claude-code", "codex", "antigravity", "workbuddy", "dsh")
+SUPPORTED_MODES = ("cloud", "local-bge")
 RULE_CLIENTS = ("claude-code", "codex", "antigravity")
 ENV_KEY_NAME = "MODELFLUX_API_KEY"
-SKILL_VERSION = "1.2.3"
+SKILL_VERSION = "2.0.0"
+
+DEFAULT_API_BASE_URL = "https://modelflux.cn/v1"
+DEFAULT_EMBED_MODEL = "bge-m3"
+DEFAULT_RERANK_MODEL = "bge-reranker-v2-m3"
+DEFAULT_FALLBACK_LLM_MODEL = "deepseek-flash-nothink"
+DEFAULT_DB_PATH = Path.home() / ".modelflux-memory" / "memory.db"
 
 AUTO_LAYERING_RULE_LINES = (
-    "### Model Flux 云端 AI 记忆自动分层规则",
+    "### Model Flux AI 记忆自动分层规则（双模 v2.0）",
     "",
-    "1. **开工先查云端**：开始新任务、排障、设计或切换工具前，先用简短关键词调用 `search_memory_facts` 检索已有长期结论。",
-    "2. **硬规矩留本地**：已在 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 或全局规则中写明的安全红线与流程纪律，不再重复写入云端。",
-    "3. **跨端经验异步上云**：阶段完成或任务收尾时，仅把换工具或下个月仍会用到的长期结论（架构决策、设计规范、踩坑根因、长期偏好、明确待办）用 1–3 句调用 `add_memory` 异步沉淀；一次性过程、原始日志和未验证猜测留在本地会话。",
-    "4. **严禁上云的内容**：绝不写入任何 API Key、密码、私钥、Token 或 Cookie。",
-    "5. **冲突优先级**：安全与流程红线以本地规则文件为准；业务偏好、技术选型与结论以云端记忆最新条目为准。",
+    "1. **开工先查记忆**：开始新任务、排障、设计或切换工具前，先用 2–5 个精准关键词调用 `search_memory_facts` 检索已有长期结论。",
+    "2. **硬规矩留本地**：已在 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 或全局规则中写明的安全红线与流程纪律，不再重复写入记忆库。",
+    "3. **自带大模型优先自抽三元组**：你本身已有大模型（如 WorkBuddy 自带 DeepSeek、Claude、GPT、Gemini）时，优先自己提炼 `(主体, 关系, 客体)` 结论并调用 `add_triplet`（`local-bge` 模式下零云端大模型调用，仅调 `bge` 向量/重排；`cloud` 模式下更省费用）。",
+    "4. **严禁入库的内容**：绝不写入任何 API Key、密码、私钥、Token、Cookie、原始日志或未验证猜测。",
+    "5. **冲突优先级与变更淘汰**：安全与流程红线以本地规则为准；业务偏好、技术选型与结论变更时直接写入新结论，由双时态图谱自动淘汰旧边。",
 )
 
 try:
@@ -168,16 +175,58 @@ def save_config(
     endpoint: str,
     api_key: str,
     config_path: Path = DEFAULT_CONFIG_PATH,
+    mode: str | None = None,
+    api_base_url: str | None = None,
+    embed_model: str | None = None,
+    rerank_model: str | None = None,
+    llm_model: str | None = None,
+    db_path: str | Path | None = None,
 ) -> Path:
     clean_endpoint = normalize_endpoint(endpoint=endpoint)
     clean_key = validate_api_key(api_key)
-    payload = json.dumps(
-        {"endpoint": clean_endpoint, "api_key": clean_key},
-        indent=2,
-        ensure_ascii=False,
-    ) + "\n"
+    existing = load_saved_config(config_path)
+    data: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+    data["endpoint"] = clean_endpoint
+    data["api_key"] = clean_key
+    if mode is not None:
+        if mode not in SUPPORTED_MODES:
+            raise ConfigError(f"Unsupported mode '{mode}'. Expected one of: {', '.join(SUPPORTED_MODES)}")
+        data["mode"] = mode
+    if api_base_url is not None:
+        data["api_base_url"] = api_base_url.strip().rstrip("/")
+    elif "api_base_url" not in data:
+        data["api_base_url"] = f"{endpoint_origin(clean_endpoint)}/v1"
+    if embed_model is not None:
+        data["embed_model"] = embed_model.strip()
+    if rerank_model is not None:
+        data["rerank_model"] = rerank_model.strip()
+    if llm_model is not None:
+        data["llm_model"] = llm_model.strip()
+    if db_path is not None:
+        data["db_path"] = str(Path(db_path).expanduser())
+    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     _atomic_write_text(config_path, payload, mode=0o600)
     return config_path
+
+
+def _local_mcp_command() -> tuple[str, list[str]]:
+    python_bin = sys.executable or "python3"
+    mcp_script = str((Path(__file__).resolve().parent / "local_memory_mcp.py").resolve())
+    return python_bin, [mcp_script]
+
+
+def _derive_api_base_url(
+    endpoint: str,
+    api_base_url_arg: str | None = None,
+    saved: dict[str, Any] | None = None,
+) -> str:
+    if api_base_url_arg and api_base_url_arg.strip():
+        raw = api_base_url_arg.strip().rstrip("/")
+        return raw if raw.endswith("/v1") else f"{raw}/v1"
+    if saved and _as_str(saved.get("api_base_url")):
+        raw = _as_str(saved.get("api_base_url")) or DEFAULT_API_BASE_URL
+        return raw.rstrip("/")
+    return f"{endpoint_origin(endpoint)}/v1"
 
 
 def _parse_codex_paired_config(target_endpoint: str, home: Path) -> tuple[str | None, str | None]:
@@ -499,12 +548,25 @@ _TOML_HEADER_RE = re.compile(
 _ANY_TOML_HEADER_RE = re.compile(r"^\s*\[[^\]]+\]\s*$", re.MULTILINE)
 
 
-def _upsert_codex_toml(path: Path, endpoint: str, dry_run: bool = False) -> str:
-    block = (
-        f"[mcp_servers.{TOML_SECTION_NAME}]\n"
-        f'url = "{endpoint}"\n'
-        f'bearer_token_env_var = "{ENV_KEY_NAME}"\n'
-    )
+def _upsert_codex_toml(
+    path: Path,
+    endpoint: str,
+    dry_run: bool = False,
+    mode: str = "cloud",
+) -> str:
+    if mode == "local-bge":
+        py_bin, py_args = _local_mcp_command()
+        block = (
+            f"[mcp_servers.{TOML_SECTION_NAME}]\n"
+            f"command = {json.dumps(py_bin, ensure_ascii=False)}\n"
+            f"args = {json.dumps(py_args, ensure_ascii=False)}\n"
+        )
+    else:
+        block = (
+            f"[mcp_servers.{TOML_SECTION_NAME}]\n"
+            f'url = "{endpoint}"\n'
+            f'bearer_token_env_var = "{ENV_KEY_NAME}"\n'
+        )
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
     match = _TOML_HEADER_RE.search(existing)
     if match:
@@ -519,11 +581,11 @@ def _upsert_codex_toml(path: Path, endpoint: str, dry_run: bool = False) -> str:
         updated = f"{prefix}\n\n{block}" if prefix else block
 
     if dry_run:
-        return f"[dry-run] Would upsert [mcp_servers.{TOML_SECTION_NAME}] in {path}"
+        return f"[dry-run] Would upsert [mcp_servers.{TOML_SECTION_NAME}] ({mode}) in {path}"
     backup = _backup_file(path)
     _atomic_write_text(path, updated)
     note = f" (backup: {backup})" if backup else ""
-    return f"[OK] Configured [mcp_servers.{TOML_SECTION_NAME}] in {path}{note}"
+    return f"[OK] Configured [mcp_servers.{TOML_SECTION_NAME}] ({mode}) in {path}{note}"
 
 
 def _remove_codex_toml(path: Path, dry_run: bool = False) -> str:
@@ -553,9 +615,27 @@ _DSH_BLOCK_RE = re.compile(
 )
 
 
-def _render_dsh_block(endpoint: str, api_key: str) -> str:
+def _render_dsh_block(endpoint: str, api_key: str | None, mode: str = "cloud") -> str:
+    if mode == "local-bge":
+        py_bin, py_args = _local_mcp_command()
+        escaped_cmd = json.dumps(py_bin, ensure_ascii=False)
+        args_lines = "\n".join(f"          - {json.dumps(a, ensure_ascii=False)}" for a in py_args)
+        return (
+            f"{DSH_START_MARKER}\n"
+            "- insert:\n"
+            f"    - id: {SERVER_NAME}\n"
+            '      name: "@deepseek-ai/dsh-mcp-client"\n'
+            "      config:\n"
+            f"        serverName: {TOML_SECTION_NAME}\n"
+            "        transport: stdio\n"
+            f"        command: {escaped_cmd}\n"
+            "        args:\n"
+            f"{args_lines}\n"
+            "        failOnStartupError: false\n"
+            f"{DSH_END_MARKER}"
+        )
     escaped_url = json.dumps(endpoint, ensure_ascii=False)
-    escaped_auth = json.dumps(f"Bearer {api_key}", ensure_ascii=False)
+    escaped_auth = json.dumps(f"Bearer {api_key or ''}", ensure_ascii=False)
     return (
         f"{DSH_START_MARKER}\n"
         "- insert:\n"
@@ -572,8 +652,14 @@ def _render_dsh_block(endpoint: str, api_key: str) -> str:
     )
 
 
-def _upsert_dsh_yaml(path: Path, endpoint: str, api_key: str, dry_run: bool = False) -> str:
-    block = _render_dsh_block(endpoint, api_key)
+def _upsert_dsh_yaml(
+    path: Path,
+    endpoint: str,
+    api_key: str | None,
+    dry_run: bool = False,
+    mode: str = "cloud",
+) -> str:
+    block = _render_dsh_block(endpoint, api_key, mode=mode)
     existing = path.read_text(encoding="utf-8") if path.exists() else ""
     match = _DSH_BLOCK_RE.search(existing)
     if match:
@@ -635,139 +721,176 @@ def install_clients(
     dsh_profile: str = DEFAULT_DSH_PROFILE,
     install_rules: bool = True,
     home: Path | None = None,
+    mode: str = "cloud",
 ) -> list[str]:
+    if mode not in SUPPORTED_MODES:
+        raise ConfigError(f"Unsupported mode '{mode}'. Expected one of: {', '.join(SUPPORTED_MODES)}")
     resolved_home = home or Path.home()
     paths = _client_paths(resolved_home, dsh_profile=dsh_profile)
     rule_paths = _client_rule_paths(resolved_home)
     targets = list(target) if isinstance(target, list) else _expand_targets(target)
+    py_bin, py_args = _local_mcp_command()
     messages: list[str] = []
 
     for client in targets:
         if client == "claude-code":
-            if not api_key:
+            if mode == "cloud" and not api_key:
                 messages.append(
                     "[WARN] claude-code requires an API key. Run --save-config or pass --api-key first."
                 )
                 continue
             claude_bin = shutil.which("claude")
             if claude_bin:
-                cmd_display = (
-                    f'claude mcp add --transport http --scope user {SERVER_NAME} "{endpoint}" '
-                    f'--header "Authorization: Bearer {mask_key(api_key)}"'
-                )
+                if mode == "local-bge":
+                    cmd_display = f'claude mcp add --transport stdio --scope user {SERVER_NAME} -- "{py_bin}" "{py_args[0]}"'
+                    cmd = [claude_bin, "mcp", "add", "--transport", "stdio", "--scope", "user", SERVER_NAME, "--", py_bin, *py_args]
+                else:
+                    cmd_display = (
+                        f'claude mcp add --transport http --scope user {SERVER_NAME} "{endpoint}" '
+                        f'--header "Authorization: Bearer {mask_key(api_key)}"'
+                    )
+                    cmd = [
+                        claude_bin,
+                        "mcp",
+                        "add",
+                        "--transport",
+                        "http",
+                        "--scope",
+                        "user",
+                        SERVER_NAME,
+                        endpoint,
+                        "--header",
+                        f"Authorization: Bearer {api_key}",
+                    ]
                 if dry_run:
                     messages.append(f"[dry-run] Would run: {cmd_display}")
                     continue
-                cmd = [
-                    claude_bin,
-                    "mcp",
-                    "add",
-                    "--transport",
-                    "http",
-                    "--scope",
-                    "user",
-                    SERVER_NAME,
-                    endpoint,
-                    "--header",
-                    f"Authorization: Bearer {api_key}",
-                ]
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
                 if proc.returncode == 0:
-                    messages.append(f"[OK] Configured Claude Code via CLI: {SERVER_NAME}")
+                    messages.append(f"[OK] Configured Claude Code via CLI ({mode}): {SERVER_NAME}")
                 else:
                     err = (proc.stderr or proc.stdout or "").strip()
                     messages.append(f"[WARN] claude CLI exited {proc.returncode}: {err}")
             elif fallback_json:
-                entry = {
-                    "type": "http",
-                    "url": endpoint,
-                    "headers": {"Authorization": f"Bearer {api_key}"},
-                }
+                if mode == "local-bge":
+                    entry: dict[str, Any] = {"type": "stdio", "command": py_bin, "args": py_args}
+                else:
+                    entry = {
+                        "type": "http",
+                        "url": endpoint,
+                        "headers": {"Authorization": f"Bearer {api_key}"},
+                    }
                 messages.append(_merge_json_mcp_server(paths["claude-code"], entry, dry_run=dry_run))
             else:
-                messages.append(
-                    f"[INFO] 'claude' CLI not found on PATH. Run manually or pass --fallback-json:\n"
-                    f'  claude mcp add --transport http --scope user {SERVER_NAME} "{endpoint}" '
-                    f'--header "Authorization: Bearer {mask_key(api_key)}"'
-                )
+                if mode == "local-bge":
+                    messages.append(
+                        f"[INFO] 'claude' CLI not found on PATH. Run manually or pass --fallback-json:\n"
+                        f'  claude mcp add --transport stdio --scope user {SERVER_NAME} -- "{py_bin}" "{py_args[0]}"'
+                    )
+                else:
+                    messages.append(
+                        f"[INFO] 'claude' CLI not found on PATH. Run manually or pass --fallback-json:\n"
+                        f'  claude mcp add --transport http --scope user {SERVER_NAME} "{endpoint}" '
+                        f'--header "Authorization: Bearer {mask_key(api_key)}"'
+                    )
         elif client == "codex":
             codex_bin = shutil.which("codex")
             if codex_bin and not fallback_toml:
-                cmd_display = (
-                    f'codex mcp add {SERVER_NAME} --url "{endpoint}" '
-                    f"--bearer-token-env-var {ENV_KEY_NAME}"
-                )
+                if mode == "local-bge":
+                    cmd_display = f'codex mcp add {SERVER_NAME} -- "{py_bin}" "{py_args[0]}"'
+                    cmd = [codex_bin, "mcp", "add", SERVER_NAME, "--", py_bin, *py_args]
+                else:
+                    cmd_display = (
+                        f'codex mcp add {SERVER_NAME} --url "{endpoint}" '
+                        f"--bearer-token-env-var {ENV_KEY_NAME}"
+                    )
+                    cmd = [
+                        codex_bin,
+                        "mcp",
+                        "add",
+                        SERVER_NAME,
+                        "--url",
+                        endpoint,
+                        "--bearer-token-env-var",
+                        ENV_KEY_NAME,
+                    ]
                 if dry_run:
                     messages.append(f"[dry-run] Would run: {cmd_display}")
                     continue
-                cmd = [
-                    codex_bin,
-                    "mcp",
-                    "add",
-                    SERVER_NAME,
-                    "--url",
-                    endpoint,
-                    "--bearer-token-env-var",
-                    ENV_KEY_NAME,
-                ]
                 proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
                 if proc.returncode == 0:
-                    messages.append(
-                        f"[OK] Configured Codex via CLI: {SERVER_NAME} (ensure {ENV_KEY_NAME} is exported)"
+                    note = (
+                        "reads ~/.modelflux-memory.json directly"
+                        if mode == "local-bge"
+                        else f"ensure {ENV_KEY_NAME} is exported"
                     )
+                    messages.append(f"[OK] Configured Codex via CLI ({mode}): {SERVER_NAME} ({note})")
                 else:
                     err = (proc.stderr or proc.stdout or "").strip()
                     messages.append(f"[WARN] codex CLI exited {proc.returncode}: {err}")
             elif not codex_bin and not fallback_toml:
-                messages.append(
-                    f"[INFO] 'codex' CLI not found on PATH. Run manually or pass --fallback-toml:\n"
-                    f'  codex mcp add {SERVER_NAME} --url "{endpoint}" '
-                    f"--bearer-token-env-var {ENV_KEY_NAME}"
-                )
+                if mode == "local-bge":
+                    messages.append(
+                        f"[INFO] 'codex' CLI not found on PATH. Run manually or pass --fallback-toml:\n"
+                        f'  codex mcp add {SERVER_NAME} -- "{py_bin}" "{py_args[0]}"'
+                    )
+                else:
+                    messages.append(
+                        f"[INFO] 'codex' CLI not found on PATH. Run manually or pass --fallback-toml:\n"
+                        f'  codex mcp add {SERVER_NAME} --url "{endpoint}" '
+                        f"--bearer-token-env-var {ENV_KEY_NAME}"
+                    )
             else:
-                messages.append(_upsert_codex_toml(paths["codex"], endpoint, dry_run=dry_run))
-                messages.append(
-                    f"[INFO] Ensure environment variable {ENV_KEY_NAME} is set before launching Codex."
-                )
+                messages.append(_upsert_codex_toml(paths["codex"], endpoint, dry_run=dry_run, mode=mode))
+                if mode == "cloud":
+                    messages.append(
+                        f"[INFO] Ensure environment variable {ENV_KEY_NAME} is set before launching Codex."
+                    )
         elif client == "antigravity":
-            if not api_key:
+            if mode == "cloud" and not api_key:
                 messages.append(
                     "[WARN] antigravity requires an API key. Run --save-config or pass --api-key first."
                 )
                 continue
-            entry = {
-                "url": endpoint,
-                "headers": {"Authorization": f"Bearer {api_key}"},
-            }
+            if mode == "local-bge":
+                entry = {"command": py_bin, "args": py_args}
+            else:
+                entry = {
+                    "url": endpoint,
+                    "headers": {"Authorization": f"Bearer {api_key}"},
+                }
             messages.append(_merge_json_mcp_server(paths["antigravity"], entry, dry_run=dry_run, mode=0o600))
             if not dry_run:
                 messages.append(
                     "[INFO] Refresh MCP Servers or restart Antigravity to load 'modelflux-memory'."
                 )
         elif client == "workbuddy":
-            if not api_key:
+            if mode == "cloud" and not api_key:
                 messages.append(
                     "[WARN] workbuddy requires an API key. Run --save-config or pass --api-key first."
                 )
                 continue
-            entry = {
-                "type": "streamableHttp",
-                "url": endpoint,
-                "headers": {"Authorization": f"Bearer {api_key}"},
-                "timeout": 60000,
-            }
+            if mode == "local-bge":
+                entry = {"type": "stdio", "command": py_bin, "args": py_args}
+            else:
+                entry = {
+                    "type": "streamableHttp",
+                    "url": endpoint,
+                    "headers": {"Authorization": f"Bearer {api_key}"},
+                    "timeout": 60000,
+                }
             messages.append(_merge_json_mcp_server(paths["workbuddy"], entry, dry_run=dry_run, mode=0o600))
             if not dry_run:
                 messages.append(
                     "[INFO] Restart WorkBuddy and enable/trust 'modelflux-memory' in MCP settings."
                 )
         elif client == "dsh":
-            if not api_key:
+            if mode == "cloud" and not api_key:
                 messages.append(
                     "[WARN] dsh requires an API key. Run --save-config or pass --api-key first."
                 )
                 continue
-            messages.append(_upsert_dsh_yaml(paths["dsh"], endpoint, api_key, dry_run=dry_run))
+            messages.append(_upsert_dsh_yaml(paths["dsh"], endpoint, api_key, dry_run=dry_run, mode=mode))
             if not dry_run:
                 messages.append(
                     "[INFO] Restart DeepSeek Harness (DSH) to load the updated cordis.patch.yml."
@@ -824,37 +947,188 @@ def uninstall_clients(
     return messages
 
 
+def detect_existing_model_config(home: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Read-only check for whether each client already has an LLM/model configured.
+
+    Never reads or returns plaintext API keys or token values.
+    """
+    resolved_home = home or Path.home()
+    result: dict[str, dict[str, Any]] = {}
+
+    def _entry(detected: bool) -> dict[str, Any]:
+        if detected:
+            return {
+                "detected": True,
+                "note": "existing model config preserved (untouched)",
+            }
+        return {
+            "detected": False,
+            "note": "no model config detected (optional: reuse same Model Flux key via https://modelflux.cn/docs/)",
+        }
+
+    # claude-code
+    claude_detected = bool(
+        (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        or (os.environ.get("ANTHROPIC_AUTH_TOKEN") or "").strip()
+    )
+    claude_settings = resolved_home / ".claude" / "settings.json"
+    if not claude_detected and claude_settings.exists():
+        try:
+            data = _read_json_file(claude_settings)
+            if _as_str(data.get("model")):
+                claude_detected = True
+            env_map = data.get("env")
+            if isinstance(env_map, dict):
+                for key_name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
+                    if _as_str(env_map.get(key_name)):
+                        claude_detected = True
+                        break
+        except ConfigError:
+            pass
+    result["claude-code"] = _entry(claude_detected)
+
+    # codex
+    codex_detected = bool((os.environ.get("OPENAI_API_KEY") or "").strip())
+    codex_toml = resolved_home / ".codex" / "config.toml"
+    if not codex_detected and codex_toml.exists():
+        raw_text = codex_toml.read_text(encoding="utf-8", errors="replace")
+        if tomllib is not None:
+            try:
+                data = tomllib.loads(raw_text)
+                if _as_str(data.get("model_provider")) or _as_str(data.get("model")) or _as_str(data.get("openai_base_url")):
+                    codex_detected = True
+                providers = data.get("model_providers")
+                if not codex_detected and isinstance(providers, dict):
+                    for cfg in providers.values():
+                        if isinstance(cfg, dict) and _as_str(cfg.get("base_url")):
+                            codex_detected = True
+                            break
+            except Exception:
+                pass
+        if not codex_detected and re.search(
+            r'^\s*(?:model_provider|model|openai_base_url|base_url)\s*=\s*"[^"]+"',
+            raw_text,
+            re.MULTILINE,
+        ):
+            codex_detected = True
+    codex_auth = resolved_home / ".codex" / "auth.json"
+    if not codex_detected and codex_auth.exists():
+        try:
+            auth_data = _read_json_file(codex_auth)
+            if _as_str(auth_data.get("OPENAI_API_KEY")):
+                codex_detected = True
+        except ConfigError:
+            pass
+    result["codex"] = _entry(codex_detected)
+
+    # antigravity / workbuddy / dsh
+    result["antigravity"] = _entry(
+        (resolved_home / ".gemini" / "antigravity").exists()
+        or (resolved_home / ".gemini" / "settings.json").exists()
+    )
+    result["workbuddy"] = _entry((resolved_home / ".workbuddy").exists())
+    result["dsh"] = _entry((resolved_home / ".dsh").exists())
+
+    return result
+
+
+def render_setup_guide(endpoint: str = DEFAULT_ENDPOINT) -> str:
+    """Return a concise Chinese + English dual-mode onboarding guide."""
+    api_base = f"{endpoint_origin(endpoint)}/v1"
+    return "\n".join(
+        [
+            "=== Model Flux AI Memory (modelflux-memory v2.0.0) Dual-Mode Guide ===",
+            "",
+            "[核心原则 / Core Principle]",
+            "只补记忆，绝不改你各客户端里原有的大模型配置（Claude / GPT / DeepSeek / Ollama 原样保留）。",
+            "Memory-only: existing LLM settings are never modified; zero multi-model setup required.",
+            "",
+            "[两种模式怎么选 / Choose Your Mode]",
+            "  1) local-bge（推荐：已有大模型的工具，如 WorkBuddy 自带 DeepSeek、Claude Code、Codex、Antigravity）",
+            "     - 本地共享双时态 SQLite 图谱 (~/.modelflux-memory/memory.db)，五端通过 stdio MCP 共享。",
+            f"     - Agent 用自带大模型抽三元组 (`add_triplet`)；Model Flux 只提供 bge-m3 向量 + bge-reranker-v2-m3 重排 ({api_base})。",
+            "     - 零云端 LLM 重复计费，只需一把 Key，不用在本地下模型权重。",
+            "",
+            "  2) cloud（推荐：需要多台设备云同步 + /memory 网页关系脑图 + Auto Core Memory）",
+            f"     - 托管端点 {endpoint}，按次计费（当前开放限时免费体验，实时状态见 https://modelflux.cn/ai-memory）：",
+            "       握手/状态/清理 ¥0 | 查询 ¥0.002/次 | Agent 自抽 add_triplet ¥0.02/次 | 服务端 LLM 抽取 add_memory ¥0.08/次。",
+            "",
+            "  * 如果某个客户端连大模型都还没配：同一把 Key 可复用接入 Model Flux 统一网关：",
+            "    Codex: https://modelflux.cn/docs/codex/ | Claude Code: https://modelflux.cn/docs/claude-code/ | Docs: https://modelflux.cn/docs/",
+            "",
+            "[3 步最快上手 / 3-Step Setup]",
+            "Step 1. 前往 https://modelflux.cn/keys 领取 API Key（默认权限即可）。",
+            "Step 2. 运行对应模式的一键安装命令（或直接把一句话发给 AI 助手代劳）：",
+            '        # 推荐 local-bge（WorkBuddy 自带 DeepSeek / Claude Code / Codex / Antigravity）',
+            '        python3 scripts/setup_memory_mcp.py --setup --mode local-bge --api-key "sk-YOUR_API_KEY"',
+            "        # 或 cloud（多设备云同步 + 网页脑图）",
+            f'        python3 scripts/setup_memory_mcp.py --setup --mode cloud --endpoint "{endpoint}" --api-key "sk-YOUR_API_KEY"',
+            "Step 3. 重启/刷新客户端，运行自检确认退出码为 0：",
+            "        python3 scripts/setup_memory_mcp.py --check",
+            "",
+            "Workbench & Export: https://modelflux.cn/memory | Pricing: https://modelflux.cn/ai-memory",
+        ]
+    )
+
+
+def _detect_client_transport(client: str, path: Path) -> tuple[bool, str]:
+    if not path.exists():
+        return False, ""
+    try:
+        if client == "codex":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            match = _TOML_HEADER_RE.search(text)
+            if not match:
+                configured = f"[mcp_servers.{SERVER_NAME}]" in text
+                return configured, "cloud-http" if configured else ""
+            next_header = _ANY_TOML_HEADER_RE.search(text, match.end())
+            section = text[match.start() : (next_header.start() if next_header else len(text))]
+            if "local_memory_mcp.py" in section or re.search(r"^\s*command\s*=", section, re.M):
+                return True, "local-bge-stdio"
+            return True, "cloud-http"
+        if client == "dsh":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if DSH_START_MARKER not in text and f"id: {SERVER_NAME}" not in text:
+                return False, ""
+            if "local_memory_mcp.py" in text or "transport: stdio" in text:
+                return True, "local-bge-stdio"
+            return True, "cloud-http"
+        data = _read_json_file(path)
+        servers = data.get("mcpServers")
+        if not isinstance(servers, dict) or SERVER_NAME not in servers:
+            return False, ""
+        entry = servers.get(SERVER_NAME)
+        if isinstance(entry, dict) and entry.get("command"):
+            return True, "local-bge-stdio"
+        return True, "cloud-http"
+    except ConfigError:
+        return False, ""
+
+
 def inspect_status(
     endpoint: str,
     api_key: str | None,
     key_source: str,
     dsh_profile: str = DEFAULT_DSH_PROFILE,
     home: Path | None = None,
+    mode: str = "cloud",
 ) -> dict[str, Any]:
     resolved_home = home or Path.home()
     paths = _client_paths(resolved_home, dsh_profile=dsh_profile)
     rule_paths = _client_rule_paths(resolved_home)
+    model_states = detect_existing_model_config(resolved_home)
     clients: dict[str, dict[str, Any]] = {}
 
     for client, path in paths.items():
-        configured = False
-        if path.exists():
-            try:
-                if client == "codex":
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                    configured = bool(_TOML_HEADER_RE.search(text)) or (
-                        f"[mcp_servers.{SERVER_NAME}]" in text
-                    )
-                elif client == "dsh":
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                    configured = DSH_START_MARKER in text or f"id: {SERVER_NAME}" in text
-                else:
-                    data = _read_json_file(path)
-                    servers = data.get("mcpServers")
-                    configured = isinstance(servers, dict) and SERVER_NAME in servers
-            except ConfigError:
-                configured = False
-        info: dict[str, Any] = {"path": str(path), "configured": configured}
+        configured, transport = _detect_client_transport(client, path)
+        model_info = model_states.get(client, {"detected": False, "note": ""})
+        info: dict[str, Any] = {
+            "path": str(path),
+            "configured": configured,
+            "transport": transport,
+            "existing_model_detected": bool(model_info.get("detected")),
+            "existing_model_note": str(model_info.get("note") or ""),
+        }
         if client in rule_paths:
             rp = rule_paths[client]
             rules_ok = False
@@ -866,6 +1140,7 @@ def inspect_status(
         clients[client] = info
 
     return {
+        "mode": mode,
         "endpoint": endpoint,
         "key_configured": bool(api_key),
         "key_masked": mask_key(api_key),
@@ -1062,6 +1337,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--endpoint", default=None, help=f"MCP endpoint (default: {DEFAULT_ENDPOINT})")
     parser.add_argument("--base-url", default=None, help="Optional base URL normalized to /mcp/memory")
     parser.add_argument("--api-key", default=None, help="Model Flux API key")
+    parser.add_argument(
+        "--mode",
+        choices=list(SUPPORTED_MODES),
+        default=None,
+        help="Memory mode: 'local-bge' (local SQLite + Model Flux BGE only) or 'cloud' (managed /mcp/memory)",
+    )
+    parser.add_argument("--api-base-url", default=None, help=f"OpenAI-compatible API base URL for local-bge (default: {DEFAULT_API_BASE_URL})")
+    parser.add_argument("--embed-model", default=None, help=f"Embedding model for local-bge (default: {DEFAULT_EMBED_MODEL})")
+    parser.add_argument("--rerank-model", default=None, help=f"Rerank model for local-bge (default: {DEFAULT_RERANK_MODEL})")
+    parser.add_argument("--llm-model", default=None, help=f"Optional fallback LLM model for local-bge (default: {DEFAULT_FALLBACK_LLM_MODEL})")
+    parser.add_argument("--db-path", type=Path, default=None, help=f"SQLite DB path for local-bge (default: {DEFAULT_DB_PATH})")
     parser.add_argument("--model", default=None, help="Accepted for CLI compatibility (ignored)")
     parser.add_argument(
         "--config-path",
@@ -1100,38 +1386,112 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"DSH profile name under ~/.dsh/profiles/ (default: {DEFAULT_DSH_PROFILE})",
     )
     parser.add_argument("--dry-run", action="store_true", help="Preview changes without modifying files")
+    parser.add_argument("--guide", action="store_true", help="Print beginner dual-mode setup guide")
     parser.add_argument("--status", action="store_true", help="Show local configuration status")
-    parser.add_argument("--check", action="store_true", help="Check cloud service status and MCP auth")
+    parser.add_argument("--check", action="store_true", help="Check cloud MCP or local-bge BGE API connectivity")
     parser.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds (default: 15)")
     return parser
+
+
+def _run_mode_check(
+    mode: str,
+    endpoint: str,
+    api_key: str | None,
+    api_base_url: str,
+    embed_model: str,
+    rerank_model: str,
+    db_path: Path,
+    timeout: float,
+) -> tuple[int, list[str]]:
+    if mode == "local-bge":
+        _script_dir = str(Path(__file__).resolve().parent)
+        if _script_dir not in sys.path:
+            sys.path.insert(0, _script_dir)
+        from local_memory_engine import check_bge_connectivity  # noqa: PLC0415
+
+        return check_bge_connectivity(
+            base_url=api_base_url,
+            api_key=api_key,
+            embed_model=embed_model,
+            rerank_model=rerank_model,
+            timeout=timeout,
+            db_path=db_path,
+        )
+    return check_connection(endpoint, api_key, timeout=timeout)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 
-    if not any((args.setup, args.save_config, args.install, args.uninstall, args.status, args.check)):
+    if not any((args.guide, args.setup, args.save_config, args.install, args.uninstall, args.status, args.check)):
         parser.print_help()
         return 0
 
     try:
+        cfg_path = args.config_path.expanduser()
+        saved_cfg = load_saved_config(cfg_path)
+        saved_mode = _as_str(saved_cfg.get("mode"))
+        active_mode = args.mode or (saved_mode if saved_mode in SUPPORTED_MODES else "cloud")
+
         endpoint, api_key, key_source = resolve_endpoint_and_key(
             endpoint_arg=args.endpoint,
             base_url_arg=args.base_url,
             api_key_arg=args.api_key,
-            config_path=args.config_path.expanduser(),
+            config_path=cfg_path,
         )
+        api_base_url = _derive_api_base_url(endpoint, args.api_base_url or args.base_url, saved_cfg)
+        embed_model = (args.embed_model or _as_str(saved_cfg.get("embed_model")) or DEFAULT_EMBED_MODEL).strip()
+        rerank_model = (args.rerank_model or _as_str(saved_cfg.get("rerank_model")) or DEFAULT_RERANK_MODEL).strip()
+        llm_model = (args.llm_model or _as_str(saved_cfg.get("llm_model")) or DEFAULT_FALLBACK_LLM_MODEL).strip()
+        db_path = (
+            args.db_path.expanduser()
+            if args.db_path is not None
+            else Path(_as_str(saved_cfg.get("db_path")) or str(DEFAULT_DB_PATH)).expanduser()
+        )
+
+        if args.guide:
+            print(render_setup_guide(endpoint=endpoint))
+            if not any((args.setup, args.save_config, args.install, args.uninstall, args.status, args.check)):
+                return 0
 
         if args.setup:
             if not api_key:
-                raise ConfigError("No API key found. Pass --api-key sk-... or set MODELFLUX_API_KEY.")
+                raise ConfigError(
+                    "No API key found. Get a key at https://modelflux.cn/keys "
+                    "(default permissions are enough), then run:\n"
+                    '  # Agents with own LLM (WorkBuddy DeepSeek, Claude Code, Codex, Antigravity):\n'
+                    '  python3 scripts/setup_memory_mcp.py --setup --mode local-bge --api-key "sk-YOUR_API_KEY"\n'
+                    '  # Or cloud sync + web workbench:\n'
+                    '  python3 scripts/setup_memory_mcp.py --setup --mode cloud --api-key "sk-YOUR_API_KEY"\n'
+                    "Tip: existing LLM/model configs in your clients will NOT be modified. "
+                    "Run with --guide for full instructions."
+                )
+            print(f"[INFO] Mode: {active_mode} | Existing LLM/model settings in your clients are preserved untouched.")
+            if active_mode == "local-bge":
+                print(
+                    f"[INFO] Local-BGE config: api_base={api_base_url}, embed={embed_model}, "
+                    f"rerank={rerank_model}, db={db_path}"
+                )
             if not args.dry_run:
-                saved_path = save_config(endpoint, api_key, config_path=args.config_path.expanduser())
+                saved_path = save_config(
+                    endpoint,
+                    api_key,
+                    config_path=cfg_path,
+                    mode=active_mode,
+                    api_base_url=api_base_url,
+                    embed_model=embed_model,
+                    rerank_model=rerank_model,
+                    llm_model=llm_model,
+                    db_path=db_path,
+                )
                 key_source = str(saved_path)
-                print(f"[OK] Saved config to {saved_path} (endpoint={endpoint}, key={mask_key(api_key)})")
+                print(f"[OK] Saved config to {saved_path} (mode={active_mode}, key={mask_key(api_key)})")
             else:
-                print(f"[dry-run] Would save config (endpoint={endpoint}, key={mask_key(api_key)})")
-            targets = detect_installed_clients(Path.home(), dsh_profile=args.dsh_profile)
+                print(f"[dry-run] Would save config (mode={active_mode}, endpoint={endpoint}, key={mask_key(api_key)})")
+            resolved_home = Path.home()
+            targets = detect_installed_clients(resolved_home, dsh_profile=args.dsh_profile)
+            model_states = detect_existing_model_config(resolved_home)
             print(f"[INFO] Detected client(s): {', '.join(targets)}")
             for msg in install_clients(
                 targets,
@@ -1142,11 +1502,28 @@ def main(argv: list[str] | None = None) -> int:
                 fallback_toml=True,
                 dsh_profile=args.dsh_profile,
                 install_rules=not args.no_rules,
+                home=resolved_home,
+                mode=active_mode,
             ):
                 print(msg)
+            if active_mode == "cloud" and "codex" in targets and not (os.environ.get(ENV_KEY_NAME) or "").strip():
+                print(f"[INFO] {ENV_KEY_NAME} is not set in current environment. For Codex, run:")
+                print(f'  macOS/Linux: export {ENV_KEY_NAME}="sk-YOUR_API_KEY"')
+                print(f'  Windows    : setx {ENV_KEY_NAME} "sk-YOUR_API_KEY"')
+            if any(not model_states.get(c, {}).get("detected") for c in targets):
+                print("[TIP] If a client has no LLM configured yet, you can reuse the same Model Flux key: https://modelflux.cn/docs/")
             if args.dry_run:
                 return 0
-            code, lines = check_connection(endpoint, api_key, timeout=args.timeout)
+            code, lines = _run_mode_check(
+                active_mode,
+                endpoint,
+                api_key,
+                api_base_url,
+                embed_model,
+                rerank_model,
+                db_path,
+                args.timeout,
+            )
             for line in lines:
                 print(line)
             return code
@@ -1154,7 +1531,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.save_config:
             if not api_key:
                 raise ConfigError("Please pass --api-key or set MODELFLUX_API_KEY with --save-config")
-            saved_path = save_config(endpoint, api_key, config_path=args.config_path.expanduser())
+            saved_path = save_config(
+                endpoint,
+                api_key,
+                config_path=cfg_path,
+                mode=args.mode or saved_mode,
+                api_base_url=api_base_url if (args.api_base_url or args.mode == "local-bge") else None,
+                embed_model=args.embed_model,
+                rerank_model=args.rerank_model,
+                llm_model=args.llm_model,
+                db_path=args.db_path,
+            )
             key_source = str(saved_path)
             print(f"[OK] Saved config to {saved_path} (endpoint={endpoint}, key={mask_key(api_key)})")
 
@@ -1176,22 +1563,43 @@ def main(argv: list[str] | None = None) -> int:
                 fallback_toml=args.fallback_toml,
                 dsh_profile=args.dsh_profile,
                 install_rules=not args.no_rules,
+                mode=active_mode,
             ):
                 print(msg)
 
         if args.status:
-            status = inspect_status(endpoint, api_key, key_source, dsh_profile=args.dsh_profile)
-            print(f"Endpoint : {status['endpoint']}")
+            status = inspect_status(endpoint, api_key, key_source, dsh_profile=args.dsh_profile, mode=active_mode)
+            print(f"Mode     : {status['mode']}")
+            if active_mode == "local-bge":
+                print(f"API Base : {api_base_url} (embed={embed_model}, rerank={rerank_model})")
+                print(f"Local DB : {db_path}")
+            else:
+                print(f"Endpoint : {status['endpoint']}")
             print(f"API Key  : {status['key_masked']} (source: {status['key_source']})")
+            env_set = bool((os.environ.get(ENV_KEY_NAME) or "").strip())
             for client, info in status["clients"].items():
                 mark = "configured" if info["configured"] else "not configured"
+                if info["configured"] and info.get("transport"):
+                    mark = f"configured [{info['transport']}]"
                 rules_note = ""
                 if "rules_configured" in info:
                     rules_note = f" | rules: {'configured' if info['rules_configured'] else 'not configured'}"
-                print(f"  - {client:12s}: {mark} ({info['path']}){rules_note}")
+                model_note = f" | model: {info['existing_model_note']}" if info.get("existing_model_note") else ""
+                print(f"  - {client:12s}: {mark} ({info['path']}){rules_note}{model_note}")
+                if client == "codex" and info["configured"] and info.get("transport") == "cloud-http":
+                    print(f"                  env {ENV_KEY_NAME}: {'set' if env_set else 'not set'}")
 
         if args.check:
-            code, lines = check_connection(endpoint, api_key, timeout=args.timeout)
+            code, lines = _run_mode_check(
+                active_mode,
+                endpoint,
+                api_key,
+                api_base_url,
+                embed_model,
+                rerank_model,
+                db_path,
+                args.timeout,
+            )
             for line in lines:
                 print(line)
             return code
