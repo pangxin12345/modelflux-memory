@@ -17,7 +17,7 @@
 </div>
 
 > **核心理念：记忆最重要的就是记忆，绝不抢占你原有的大模型**  
-> 例如 **WorkBuddy 自带 DeepSeek**、Claude Code 自带 Claude、Codex 自带 GPT、Antigravity 自带 Gemini——这些工具本身就具备大模型调用能力。`modelflux-memory` **v2.0.0** 全面升级为**双模架构**，只挂载共享记忆 MCP，**绝不覆盖或修改你原有的大模型配置**：  
+> 例如 **WorkBuddy 自带 DeepSeek**、Claude Code 自带 Claude、Codex 自带 GPT、Antigravity 自带 Gemini——这些工具本身就具备大模型调用能力。`modelflux-memory` **v2.0.1** 全面升级为**双模架构**，只挂载共享记忆 MCP，**绝不覆盖或修改你原有的大模型配置**：  
 > - **`local-bge` 模式（推荐自带大模型用户）**：Agent 用自带大模型抽三元组（`add_triplet`），本地双时态 SQLite 数据库（`~/.modelflux-memory/memory.db`）经五端 stdio MCP 共享；Model Flux **只提供 `bge-m3` 向量化与 `bge-reranker-v2-m3` 重排**——零云端 LLM 重复计费、零本地模型权重下载、只需一把 Key。  
 > - **`cloud` 模式（推荐多设备云同步用户）**：接入全托管 `https://modelflux.cn/mcp/memory`，支持 `/memory` 网页关系脑图、Auto Core Memory 自动热记忆与跨设备同步（当前开放限时免费体验，标准按次计费见下表）。  
 > - **还没配大模型也能顺便一站搞定**：如果某个工具连大模型都没配，可用同一把 Model Flux Key 接入 [Codex 接入](https://modelflux.cn/docs/codex/)、[Claude Code 接入](https://modelflux.cn/docs/claude-code/) 或 [完整文档](https://modelflux.cn/docs/)。
@@ -125,16 +125,17 @@ python3 scripts/local_memory_engine.py export --format markdown
 
 | 模式 / 项目 | 参考计费与硬护栏 | 说明 |
 | --- | --- | --- |
-| **`local-bge` · 写入（`add_triplet`）** | 仅调 **`bge-m3`**（`/v1/embeddings`） | Agent 自带大模型抽取，**0 次云端 LLM 费用** |
-| **`local-bge` · 检索（`search_memory_facts`）** | `bge-m3` + **`bge-reranker-v2-m3`** | 两阶段精排；`use_rerank=false` 可跳过重排 |
-| **`cloud` · 握手 / 状态 / 删除清理** | **¥0** | 基础连通检查与误记清理不收费 |
-| **`cloud` · 查询与列表** | **¥0.002 / 次** | 按语义关键词检索有效事实与节点 |
-| **`cloud` · Agent 自抽写入（`add_triplet`）** | **¥0.02 / 次** | **推荐**：比服务端 LLM 抽取省 75% |
-| **`cloud` · 服务端抽取写入（`add_memory`）** | **¥0.08 / 次** | 异步抽取实体与边并自动冲突消解 |
+| **`local-bge` · 写入（`add_triplet`）** | **`bge-m3` ¥0.002 / 次**（≤2K Token） | **实时扣余额**；超长批量 ¥2/百万 Token；0 次云端 LLM 费用 |
+| **`local-bge` · 检索（`search_memory_facts`）** | **`bge-m3` ¥0.002 + `rerank` ¥0.003**（≤4K Token） | 默认候选池收紧至 `max(limit*2, 10)`；`use_rerank=false` 省 ¥0.003 |
+| **`cloud` · 限时免费期** | **¥0**（当前 `billing_enabled=false`） | 仅云端模式享受限时免费，不受影响的 `local-bge` 按余额实扣 |
+| **`cloud` · 正式按次：握手 / 清理** | **¥0** | 基础连通检查与误记清理始终免费 |
+| **`cloud` · 正式按次：查询与列表** | **¥0.002 / 次** | 按语义关键词检索有效事实与节点 |
+| **`cloud` · 正式按次：`add_triplet`** | **¥0.02 / 次** | **推荐**：比服务端 LLM 抽取省 75% |
+| **`cloud` · 正式按次：`add_memory`** | **¥0.08 / 次** | 异步抽取实体与边并自动冲突消解 |
 | **单次写入硬上限** | **2,000 字 / 次** | 超限直接拒写（不扣费） |
 | **活跃记忆上限** | **5,000 条** | 达上限后清理过期条目即可继续 |
 
-> 写入前本地自动执行 `scripts/secret_scan.py`（15 种凭据模式扫描：API Key、Bearer、JWT、PEM 私钥、DSN 等），命中即在入库和调用 BGE API **之前**直接拦截。
+> 提示：执行 `local-bge --check` 会向 `bge-m3` 与 `bge-reranker-v2-m3` 各发 1 次最小探针请求并按标准价计费；写入前自动执行 `scripts/secret_scan.py`（15 模式拦密钥）。
 
 ---
 
@@ -181,7 +182,7 @@ A：Antigravity 需在 `MCP Servers` 面板刷新或重开会话；WorkBuddy 需
 
 ## 🌐 English Summary
 
-**modelflux-memory v2.0.0** is an open-source (MIT), zero-dependency Python 3.8+ dual-mode Agent Memory Skill by [Model Flux](https://modelflux.cn/ai-memory) for **WorkBuddy, Claude Code, Codex, Antigravity, and DSH**. It never overrides your existing LLM configuration: in **`local-bge` mode** (recommended for agents with built-in LLMs like WorkBuddy DeepSeek), agents extract structured `(subject, relation, object, fact)` triplets locally and call `add_triplet` into a shared bi-temporal SQLite DB (`~/.modelflux-memory/memory.db`) via stdio MCP (`scripts/local_memory_mcp.py`), while Model Flux provides **only `bge-m3` embeddings and `bge-reranker-v2-m3` reranking** using a single API key ([modelflux.cn/keys](https://modelflux.cn/keys)). In **`cloud` mode**, all five clients connect to `https://modelflux.cn/mcp/memory` with per-call pricing (limited-time free trial), Auto Core Memory, and the [Memory Workbench](https://modelflux.cn/memory).
+**modelflux-memory v2.0.1** is an open-source (MIT), zero-dependency Python 3.8+ dual-mode Agent Memory Skill by [Model Flux](https://modelflux.cn/ai-memory) for **WorkBuddy, Claude Code, Codex, Antigravity, and DSH**. It never overrides your existing LLM configuration: in **`local-bge` mode** (recommended for agents with built-in LLMs like WorkBuddy DeepSeek), agents extract structured `(subject, relation, object, fact)` triplets locally and call `add_triplet` into a shared bi-temporal SQLite DB (`~/.modelflux-memory/memory.db`) via stdio MCP (`scripts/local_memory_mcp.py`), while Model Flux provides **only `bge-m3` (¥0.002/call ≤2K tokens) and `bge-reranker-v2-m3` (¥0.003/call ≤4K tokens; ¥2/1M beyond)** billed live from balance using a single API key ([modelflux.cn/keys](https://modelflux.cn/keys)). In **`cloud` mode**, all five clients connect to `https://modelflux.cn/mcp/memory` (currently limited-time free trial; standard per-call pricing ¥0.002 search / ¥0.02 `add_triplet` / ¥0.08 `add_memory`).
 
 ---
 

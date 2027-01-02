@@ -38,7 +38,7 @@ except ImportError:  # pragma: no cover - fallback when imported as package/modu
         sys.path.insert(0, _SCRIPT_DIR)
     from secret_scan import scan as _scan_secrets  # type: ignore[no-redef]
 
-ENGINE_VERSION = "2.0.0"
+ENGINE_VERSION = "2.0.1"
 DEFAULT_API_BASE_URL = "https://modelflux.cn/v1"
 DEFAULT_EMBED_MODEL = "bge-m3"
 DEFAULT_RERANK_MODEL = "bge-reranker-v2-m3"
@@ -406,6 +406,10 @@ def check_bge_connectivity(
         ranked = rerank_documents("ping", ["ping"], clean_base, api_key, model=rerank_model, top_n=1, timeout=timeout)
         score = ranked[0][1] if ranked else 0.0
         lines.append(f"[OK] Rerank API ready: {rerank_model} (top_score={score:.4f})")
+        lines.append(
+            f"[INFO] Probe sent 1 minimal request each to {embed_model} and {rerank_model} "
+            "(standard BGE pricing applies)."
+        )
     except MemoryEngineError as exc:
         if exc.code == "auth_error":
             lines.append(f"[AUTH_REQUIRED] {exc.message}")
@@ -781,7 +785,7 @@ class LocalMemoryStore:
             scored_candidates.append((combined, item))
 
         scored_candidates.sort(key=lambda pair: pair[0], reverse=True)
-        pool_size = max(limit * 3, 20)
+        pool_size = max(limit * 2, 10)
         pool = [item for _, item in scored_candidates[:pool_size]]
 
         reranked = False
